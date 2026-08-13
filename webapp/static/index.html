@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KDBTrade — tick database analytics demo</title>
+<meta name="description" content="VWAP, OHLCV bars, realized volatility, quoted spread and top-of-book over simulated tick data. kdb+ when reachable, pandas otherwise.">
+<style>
+/* ---------------------------------------------------------------- tokens */
+.viz-root {
+  color-scheme: light;
+  --surface-0:      #ffffff;
+  --surface-1:      #fcfcfb;
+  --surface-2:      #f0efec;
+  --border:         #e2e1dc;
+  --text-primary:   #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted:     #86847d;
+  --series-1:       #2a78d6;
+  --series-2:       #eb6834;
+  --series-3:       #1baf7a;
+  --series-4:       #eda100;
+  --series-5:       #e87ba4;
+  --good:           #008300;
+  --warning:        #eda100;
+  --critical:       #e34948;
+  /* diverging pair (blue <-> red) with the gray midpoint from the spec */
+  --div-up:         #2a78d6;
+  --div-down:       #e34948;
+  --div-mid:        #f0efec;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #262624;
+    --border: #383835;
+    --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #8f8e85;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --series-4: #c98500; --series-5: #d55181;
+    --good: #008300; --warning: #c98500; --critical: #e66767;
+    --div-up: #3987e5; --div-down: #e66767; --div-mid: #383835;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #262624;
+  --border: #383835;
+  --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #8f8e85;
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  --series-4: #c98500; --series-5: #d55181;
+  --good: #008300; --warning: #c98500; --critical: #e66767;
+  --div-up: #3987e5; --div-down: #e66767; --div-mid: #383835;
+}
+
+/* ---------------------------------------------------------------- layout */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; }
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 24px; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+header.app { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; justify-content: space-between; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+header.app > div { min-width: 0; }
+header.app h1 { font-size: 20px; line-height: 1.2; margin: 0 0 4px; letter-spacing: -0.01em; overflow-wrap: break-word; }
+header.app p.tag { margin: 0; color: var(--text-secondary); font-size: 13px; max-width: 62ch; }
+.head-right { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--border); border-radius: 999px;
+  padding: 5px 11px; font-size: 12px; color: var(--text-secondary);
+  background: var(--surface-1); white-space: nowrap;
+}
+.badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex: none; }
+.badge.engine-pandas .dot { background: var(--warning); }
+.badge.engine-kdb .dot { background: var(--good); }
+.badge strong { color: var(--text-primary); font-weight: 600; }
+
+a { color: var(--series-1); }
+a.linkish { color: var(--text-secondary); text-decoration: none; border-bottom: 1px solid var(--border); font-size: 12px; padding-bottom: 1px; }
+a.linkish:hover { color: var(--text-primary); }
+
+button, select {
+  font: inherit; font-size: 13px; color: var(--text-primary);
+  background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 11px; cursor: pointer;
+}
+button:hover, select:hover { background: var(--surface-2); }
+button.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; font-weight: 600; }
+button.primary:hover { filter: brightness(1.06); }
+button[disabled] { opacity: 0.55; cursor: progress; }
+:where(button, select, a, [tabindex]):focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; border-radius: 8px; }
+
+.card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); padding: 20px; }
+main { display: grid; gap: 16px; padding-top: 20px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.control-note { flex: 1 1 260px; font-size: 12px; color: var(--text-muted); min-width: 200px; }
+
+.tile .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.tile .v { font-size: 26px; margin: 6px 0 4px; letter-spacing: -0.02em; }
+.tile .v .u { font-size: 13px; color: var(--text-secondary); letter-spacing: 0; }
+.tile .n { font-size: 11px; color: var(--text-muted); line-height: 1.45; }
+
+.chart-head { display: flex; flex-wrap: nowrap; gap: 8px 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 2px; }
+.chart-head > div:first-child { min-width: 0; }
+.chart-head .toggle { flex: none; }
+.chart-head h2 { font-size: 14px; margin: 0; font-weight: 600; }
+.chart-head .sub { font-size: 12px; color: var(--text-muted); margin: 2px 0 0; }
+.toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.toggle button { border: 0; border-radius: 0; padding: 5px 10px; font-size: 12px; background: var(--surface-1); color: var(--text-secondary); }
+.toggle button[aria-pressed="true"] { background: var(--surface-2); color: var(--text-primary); font-weight: 600; }
+.toggle button:focus-visible { outline-offset: -2px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 2px; font-size: 12px; color: var(--text-secondary); }
+.legend span.item { display: inline-flex; align-items: center; gap: 6px; }
+.chip { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.chip.line { height: 3px; border-radius: 2px; width: 14px; }
+
+.plot { position: relative; margin-top: 8px; }
+.plot svg { display: block; width: 100%; height: auto; overflow: visible; }
+.tip {
+  position: absolute; pointer-events: none; opacity: 0; transform: translate(-50%, -100%);
+  background: var(--surface-0); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; font-size: 12px; color: var(--text-primary);
+  box-shadow: 0 4px 14px rgba(0,0,0,.13); white-space: nowrap; z-index: 5;
+  font-variant-numeric: tabular-nums; transition: opacity .08s linear;
+}
+.tip b { font-weight: 600; }
+.tip .row { display: flex; justify-content: space-between; gap: 14px; color: var(--text-secondary); }
+.tip .row span:last-child { color: var(--text-primary); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+.tablewrap { max-height: 320px; overflow: auto; margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { position: sticky; top: 0; background: var(--surface-2); color: var(--text-secondary); font-weight: 600; z-index: 1; }
+tbody tr:last-child td { border-bottom: 0; }
+
+footer.app { margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+footer.app code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.hidden, [hidden] { display: none !important; }
+.status { font-size: 12px; color: var(--text-secondary); }
+
+@media (max-width: 860px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .wrap { padding: 16px; }
+  .tiles { grid-template-columns: 1fr; }
+  .card { padding: 16px; }
+  header.app { flex-direction: column; }
+  header.app h1 { font-size: 18px; }
+  .head-right { justify-content: flex-start; max-width: 100%; }
+  .badge { white-space: normal; }
+  .tile .v { font-size: 22px; }
+  .field, .field select { width: 100%; }
+  .controls > * { flex: 1 1 100%; }
+  .chart-head { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+
+  <header class="app">
+    <div>
+      <h1>KDBTrade — tick database analytics</h1>
+      <p class="tag">VWAP/TWAP, OHLCV bars, realized volatility, quoted spread and top-of-book
+      over a simulated trading session. The analytics mirror <code>q/analytics.q</code>.</p>
+    </div>
+    <div class="head-right">
+      <span class="badge" id="engine-badge"><span class="dot"></span><span id="engine-text">detecting engine…</span></span>
+      <span class="badge" id="usage-badge"><span class="dot"></span><span><strong id="usage-count">–</strong> <span id="usage-word">visitors</span></span></span>
+      <a class="linkish" href="https://github.com/Artic853/kdbtrade" target="_blank" rel="noopener">GitHub repo</a>
+      <a class="linkish" href="https://artic853.github.io" target="_blank" rel="noopener">All projects</a>
+      <button id="theme-toggle" aria-label="Toggle colour theme">Dark</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- controls ------------------------------------------------------- -->
+    <section class="card controls" aria-label="Dataset controls">
+      <div class="field">
+        <label for="sym">Symbol</label>
+        <select id="sym">
+          <option>AAPL</option><option>MSFT</option><option>GOOGL</option><option>AMZN</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="ticks">Ticks to generate</label>
+        <select id="ticks">
+          <option value="25000">25,000</option>
+          <option value="50000" selected>50,000</option>
+          <option value="100000">100,000</option>
+          <option value="250000">250,000</option>
+          <option value="500000">500,000 (cap)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="interval">Bar interval</label>
+        <select id="interval">
+          <option value="1">1 min</option>
+          <option value="5" selected>5 min</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="gen">&nbsp;</label>
+        <button class="primary" id="gen">Generate ticks</button>
+      </div>
+      <p class="control-note" id="status" role="status" aria-live="polite">Loading…</p>
+    </section>
+
+    <!-- stat tiles ----------------------------------------------------- -->
+    <section class="tiles" aria-label="Run statistics">
+      <div class="card tile">
+        <div class="k">Ingest rate</div>
+        <div class="v mono" id="t-rate">–</div>
+        <div class="n" id="t-rate-note">measured on this container</div>
+      </div>
+      <div class="card tile">
+        <div class="k">Realized volatility</div>
+        <div class="v mono" id="t-vol">–</div>
+        <div class="n">√252 × population stdev of tick-to-tick log returns —
+          the <code>realizedVol</code> convention in q/analytics.q (per-tick, not calendar-time)</div>
+      </div>
+      <div class="card tile">
+        <div class="k">Avg quoted spread</div>
+        <div class="v mono" id="t-spread">–</div>
+        <div class="n">mean(ask − bid) over the simulated quote table</div>
+      </div>
+      <div class="card tile">
+        <div class="k">Ticks in table</div>
+        <div class="v mono" id="t-ticks">–</div>
+        <div class="n" id="t-ticks-note">across 4 symbols</div>
+      </div>
+    </section>
+
+    <!-- hero: candles + vwap ------------------------------------------- -->
+    <section class="card" aria-label="OHLCV bars">
+      <div class="chart-head">
+        <div>
+          <h2 id="ohlc-title">OHLC bars</h2>
+          <p class="sub" id="ohlc-sub">—</p>
+        </div>
+        <div class="toggle" role="group" aria-label="OHLC view">
+          <button data-view="chart" data-target="ohlc" aria-pressed="true">Chart</button>
+          <button data-view="table" data-target="ohlc" aria-pressed="false">Table</button>
+        </div>
+      </div>
+      <div class="legend" id="ohlc-legend">
+        <span class="item"><span class="chip" style="background:var(--div-up)"></span>Close ≥ open</span>
+        <span class="item"><span class="chip" style="background:var(--div-down)"></span>Close &lt; open</span>
+        <span class="item"><span class="chip" style="background:var(--div-mid);border:1px solid var(--text-muted)"></span>Unchanged</span>
+        <span class="item"><span class="chip line" style="background:var(--series-2)"></span>Session VWAP</span>
+      </div>
+      <div class="plot" id="ohlc-plot"><div class="tip" id="ohlc-tip"></div></div>
+      <div class="plot" id="vol-plot"><div class="tip" id="volbar-tip"></div></div>
+      <div class="tablewrap hidden" id="ohlc-table"></div>
+    </section>
+
+    <div class="grid-2">
+      <!-- rolling vol -------------------------------------------------- -->
+      <section class="card" aria-label="Rolling volatility">
+        <div class="chart-head">
+          <div>
+            <h2 id="rv-title">Rolling volatility</h2>
+            <p class="sub" id="rv-sub">—</p>
+          </div>
+          <div class="toggle" role="group" aria-label="Rolling volatility view">
+            <button data-view="chart" data-target="rv" aria-pressed="true">Chart</button>
+            <button data-view="table" data-target="rv" aria-pressed="false">Table</button>
+          </div>
+        </div>
+        <div class="plot" id="rv-plot"><div class="tip" id="rv-tip"></div></div>
+        <div class="tablewrap hidden" id="rv-table"></div>
+      </section>
+
+      <!-- depth -------------------------------------------------------- -->
+      <section class="card" aria-label="Top of book">
+        <div class="chart-head">
+          <div>
+            <h2 id="tob-title">Top of book &amp; depth</h2>
+            <p class="sub" id="tob-sub">—</p>
+          </div>
+          <div class="toggle" role="group" aria-label="Depth view">
+            <button data-view="chart" data-target="tob" aria-pressed="true">Chart</button>
+            <button data-view="table" data-target="tob" aria-pressed="false">Table</button>
+          </div>
+        </div>
+        <div class="legend">
+          <span class="item"><span class="chip" style="background:var(--div-up)"></span>Bid size</span>
+          <span class="item"><span class="chip" style="background:var(--div-down)"></span>Ask size</span>
+        </div>
+        <div class="plot" id="tob-plot"><div class="tip" id="tob-tip"></div></div>
+        <div class="tablewrap hidden" id="tob-table"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="app">
+    <p><strong>Simulated data.</strong> Every tick on this page is Brownian-motion simulation
+    produced by <code>data/generator.py</code> (exponential arrivals, log-normal price steps,
+    prices rounded to the cent) over one 09:30–16:00 session. It is <em>not</em> a live exchange
+    feed and no real market data is used. Quotes and the depth snapshot are derived from the
+    simulated trade path using the spread distribution in <code>q/ingest.q</code>.</p>
+    <p id="foot-engine">Analytics engine: —</p>
+    <p>Visitor counter is a real count of unique browsers (SQLite, <code>webapp/usage.py</code>);
+    on a free host with an ephemeral disk it resets to zero on every redeploy.</p>
+  </footer>
+</div>
+</div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ utils */
+var $ = function (id) { return document.getElementById(id); };
+var css = function (name) {
+  return getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(name).trim();
+};
+var fmtInt = function (n) { return (n === null || n === undefined) ? '–' : Math.round(n).toLocaleString('en-US'); };
+var fmtP = function (n, d) { return (n === null || n === undefined || isNaN(n)) ? '–' : Number(n).toFixed(d === undefined ? 2 : d); };
+var fmtPct = function (n, d) { return (n === null || n === undefined || isNaN(n)) ? '–' : (n * 100).toFixed(d === undefined ? 2 : d) + '%'; };
+var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); };
+
+function niceTicks(lo, hi, want) {
+  if (!isFinite(lo) || !isFinite(hi)) return [0];
+  if (lo === hi) { return [lo]; }
+  var span = hi - lo, step = Math.pow(10, Math.floor(Math.log10(span / want)));
+  var err = (span / want) / step;
+  if (err >= 7.5) step *= 10; else if (err >= 3.5) step *= 5; else if (err >= 1.5) step *= 2;
+  var out = [], v = Math.ceil(lo / step) * step;
+  for (; v <= hi + step * 1e-6; v += step) out.push(Math.abs(v) < step * 1e-6 ? 0 : v);
+  return out;
+}
+function svgEl(tag, attrs) {
+  var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (var k in attrs) if (attrs[k] !== null && attrs[k] !== undefined) e.setAttribute(k, attrs[k]);
+  return e;
+}
+function clearNode(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+
+/* Tooltip placement kept inside the plot box so nothing is clipped. */
+function showTip(tip, plot, x, y, html) {
+  tip.innerHTML = html;
+  tip.style.opacity = '1';
+  var pw = plot.clientWidth, tw = tip.offsetWidth;
+  var left = Math.min(Math.max(x, tw / 2 + 4), pw - tw / 2 - 4);
+  tip.style.left = left + 'px';
+  tip.style.top = Math.max(tip.offsetHeight + 6, y - 10) + 'px';
+}
+function hideTip(tip) { tip.style.opacity = '0'; }
+
+/* --------------------------------------------------------------- app state */
+var state = { engine: null, bars: [], roll: [], depth: [], top: null, vwap: null, twap: null,
+              symbol: 'AAPL', interval: 5, dataset: null, spread: null, rvol: null,
+              rollWindow: 20, rollNote: '' };
+
+/* ------------------------------------------------------------ OHLC candles */
+function drawOHLC() {
+  var plot = $('ohlc-plot'), tip = $('ohlc-tip');
+  var old = plot.querySelector('svg'); if (old) old.remove();
+  var bars = state.bars;
+  var W = plot.clientWidth || 720, H = 340;
+  var m = { t: 14, r: 14, b: 26, l: 58 };
+  var iw = Math.max(40, W - m.l - m.r), ih = H - m.t - m.b;
+  var svg = svgEl('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'img',
+                           'aria-label': 'OHLC bars for ' + state.symbol });
+  if (!bars.length) { plot.appendChild(svg); return; }
+
+  var lo = Infinity, hi = -Infinity;
+  bars.forEach(function (b) { lo = Math.min(lo, b.low); hi = Math.max(hi, b.high); });
+  if (state.vwap !== null) { lo = Math.min(lo, state.vwap); hi = Math.max(hi, state.vwap); }
+  var pad = (hi - lo) * 0.08 || 0.05; lo -= pad; hi += pad;
+  var y = function (v) { return m.t + ih - (v - lo) / (hi - lo) * ih; };
+  var band = iw / bars.length;
+  var cx = function (i) { return m.l + band * (i + 0.5); };
+  var bw = Math.max(1, Math.min(16, band * 0.62));
+  var ww = Math.max(1, Math.min(3, bw * 0.16));
+
+  // grid + y axis
+  niceTicks(lo, hi, 5).forEach(function (v) {
+    svg.appendChild(svgEl('line', { x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v),
+      stroke: css('--border'), 'stroke-width': 1 }));
+    var t = svgEl('text', { x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end', fill: css('--text-muted'),
+      'font-size': 11, 'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+    t.textContent = v.toFixed(2); svg.appendChild(t);
+  });
+  // x axis labels, spaced so they cannot collide
+  var every = Math.max(1, Math.ceil(bars.length / Math.max(2, Math.floor(iw / 62))));
+  bars.forEach(function (b, i) {
+    if (i % every) return;
+    var x = cx(i);
+    if (x > m.l + iw - 18) return;
+    var t = svgEl('text', { x: x, y: H - 8, 'text-anchor': 'middle', fill: css('--text-muted'),
+      'font-size': 11, 'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+    t.textContent = b.bar_label; svg.appendChild(t);
+  });
+  svg.appendChild(svgEl('line', { x1: m.l, x2: m.l + iw, y1: m.t + ih, y2: m.t + ih,
+    stroke: css('--border'), 'stroke-width': 1 }));
+
+  // candles: wick high->low, body open->close, gray body when unchanged
+  var up = css('--div-up'), down = css('--div-down'), mid = css('--div-mid'), muted = css('--text-muted');
+  bars.forEach(function (b, i) {
+    var flat = Math.abs(b.close - b.open) < 1e-9;
+    var col = flat ? mid : (b.close >= b.open ? up : down);
+    svg.appendChild(svgEl('rect', { x: cx(i) - ww / 2, y: y(b.high), width: ww,
+      height: Math.max(1, y(b.low) - y(b.high)), fill: flat ? muted : col }));
+    var y0 = y(Math.max(b.open, b.close)), y1 = y(Math.min(b.open, b.close));
+    svg.appendChild(svgEl('rect', { x: cx(i) - bw / 2, y: y0, width: bw,
+      height: Math.max(1.5, y1 - y0), fill: col, rx: 1,
+      stroke: flat ? muted : 'none', 'stroke-width': flat ? 1 : 0 }));
+  });
+
+  // session VWAP on the same y-axis (single scalar from q's `vwap`)
+  if (state.vwap !== null) {
+    svg.appendChild(svgEl('line', { x1: m.l, x2: m.l + iw, y1: y(state.vwap), y2: y(state.vwap),
+      stroke: css('--series-2'), 'stroke-width': 2, 'stroke-dasharray': '6 4' }));
+    var txt = 'VWAP ' + fmtP(state.vwap);
+    var lw = txt.length * 6.6 + 8;
+    var ly = Math.max(m.t + 12, y(state.vwap) - 7);   // keep the label inside the plot
+    svg.appendChild(svgEl('rect', { x: m.l + iw - lw, y: ly - 12, width: lw, height: 15,
+      fill: css('--surface-1'), opacity: 0.92, rx: 3 }));
+    var lab = svgEl('text', { x: m.l + iw - 4, y: ly, 'text-anchor': 'end',
+      fill: css('--text-secondary'), 'font-size': 11,
+      'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+    lab.textContent = txt; svg.appendChild(lab);
+  }
+
+  // crosshair + per-bar tooltip
+  var cross = svgEl('line', { y1: m.t, y2: m.t + ih, stroke: css('--text-muted'),
+    'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: 0 });
+  svg.appendChild(cross);
+  var hit = svgEl('rect', { x: m.l, y: m.t, width: iw, height: ih, fill: 'transparent' });
+  svg.appendChild(hit);
+  function onMove(ev) {
+    var r = svg.getBoundingClientRect();
+    var px = (ev.clientX - r.left) * (W / r.width);
+    var i = Math.max(0, Math.min(bars.length - 1, Math.floor((px - m.l) / band)));
+    var b = bars[i];
+    cross.setAttribute('x1', cx(i)); cross.setAttribute('x2', cx(i)); cross.setAttribute('opacity', 1);
+    showTip(tip, plot, cx(i) * (r.width / W), y(b.high) * (r.height / H),
+      '<b>' + state.symbol + ' ' + b.bar_label + '</b>' +
+      row('Open', fmtP(b.open)) + row('High', fmtP(b.high)) + row('Low', fmtP(b.low)) +
+      row('Close', fmtP(b.close)) + row('Volume', fmtInt(b.volume)));
+  }
+  hit.addEventListener('mousemove', onMove);
+  hit.addEventListener('mouseleave', function () { hideTip(tip); cross.setAttribute('opacity', 0); });
+  plot.appendChild(svg);
+}
+function row(k, v) { return '<div class="row"><span>' + k + '</span><span>' + v + '</span></div>'; }
+
+/* ------------------------------------------------------------ volume bars */
+function drawVolume() {
+  var plot = $('vol-plot'), tip = $('volbar-tip');
+  var old = plot.querySelector('svg'); if (old) old.remove();
+  var bars = state.bars;
+  var W = plot.clientWidth || 720, H = 118;
+  var m = { t: 16, r: 14, b: 22, l: 58 };
+  var iw = Math.max(40, W - m.l - m.r), ih = H - m.t - m.b;
+  var svg = svgEl('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'img',
+    'aria-label': 'Volume per bar' });
+  if (!bars.length) { plot.appendChild(svg); return; }
+  var hi = 0; bars.forEach(function (b) { hi = Math.max(hi, b.volume); });
+  var y = function (v) { return m.t + ih - (v / hi) * ih; };
+  var band = iw / bars.length;
+  var bw = Math.max(1, Math.min(16, band * 0.62));
+  var cap = svgEl('text', { x: m.l, y: 10, fill: css('--text-muted'), 'font-size': 11 });
+  cap.textContent = 'Volume per bar (shares)'; svg.appendChild(cap);
+  [0, hi].forEach(function (v) {
+    svg.appendChild(svgEl('line', { x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v),
+      stroke: css('--border'), 'stroke-width': 1 }));
+    var t = svgEl('text', { x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end', fill: css('--text-muted'),
+      'font-size': 11, 'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+    t.textContent = v >= 1000 ? Math.round(v / 1000) + 'k' : String(v); svg.appendChild(t);
+  });
+  bars.forEach(function (b, i) {
+    var h = Math.max(1.5, ih - (y(b.volume) - m.t));
+    svg.appendChild(svgEl('rect', { x: m.l + band * i + (band - bw) / 2, y: m.t + ih - h,
+      width: bw, height: h, rx: Math.min(2, bw / 2), fill: css('--series-1'), opacity: 0.72 }));
+  });
+  var hit = svgEl('rect', { x: m.l, y: m.t, width: iw, height: ih, fill: 'transparent' });
+  svg.appendChild(hit);
+  hit.addEventListener('mousemove', function (ev) {
+    var r = svg.getBoundingClientRect();
+    var px = (ev.clientX - r.left) * (W / r.width);
+    var i = Math.max(0, Math.min(bars.length - 1, Math.floor((px - m.l) / band)));
+    var b = bars[i];
+    showTip(tip, plot, (m.l + band * (i + 0.5)) * (r.width / W), y(b.volume) * (r.height / H),
+      '<b>' + b.bar_label + '</b>' + row('Volume', fmtInt(b.volume)));
+  });
+  hit.addEventListener('mouseleave', function () { hideTip(tip); });
+  plot.appendChild(svg);
+}
+
+/* -------------------------------------------------------- rolling vol line */
+function drawRolling() {
+  var plot = $('rv-plot'), tip = $('rv-tip');
+  var old = plot.querySelector('svg'); if (old) old.remove();
+  var d = state.roll;
+  var W = plot.clientWidth || 480, H = 260;
+  var m = { t: 12, r: 14, b: 26, l: 54 };
+  var iw = Math.max(40, W - m.l - m.r), ih = H - m.t - m.b;
+  var svg = svgEl('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'img',
+    'aria-label': 'Rolling volatility' });
+  if (d.length < 2) {
+    var t0 = svgEl('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', fill: css('--text-muted'),
+      'font-size': 12 });
+    t0.textContent = 'Not enough bars for a ' + state.rollWindow + '-bar window';
+    svg.appendChild(t0); plot.appendChild(svg); return;
+  }
+  var lo = Infinity, hi = -Infinity;
+  d.forEach(function (p) { lo = Math.min(lo, p.vol); hi = Math.max(hi, p.vol); });
+  var pad = (hi - lo) * 0.15 || hi * 0.1; lo = Math.max(0, lo - pad); hi += pad;
+  var x = function (i) { return m.l + (d.length === 1 ? iw / 2 : iw * i / (d.length - 1)); };
+  var y = function (v) { return m.t + ih - (v - lo) / (hi - lo) * ih; };
+  niceTicks(lo, hi, 4).forEach(function (v) {
+    svg.appendChild(svgEl('line', { x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v),
+      stroke: css('--border'), 'stroke-width': 1 }));
+    var t = svgEl('text', { x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end', fill: css('--text-muted'),
+      'font-size': 11, 'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+    t.textContent = (v * 100).toFixed(1) + '%'; svg.appendChild(t);
+  });
+  var every = Math.max(1, Math.ceil(d.length / Math.max(2, Math.floor(iw / 62))));
+  d.forEach(function (p, i) {
+    if (i % every) return;
+    if (x(i) > m.l + iw - 16) return;
+    var t = svgEl('text', { x: x(i), y: H - 8, 'text-anchor': 'middle', fill: css('--text-muted'),
+      'font-size': 11, 'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+    t.textContent = p.bar_label; svg.appendChild(t);
+  });
+  var path = d.map(function (p, i) { return (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.vol).toFixed(1); }).join(' ');
+  svg.appendChild(svgEl('path', { d: path, fill: 'none', stroke: css('--series-1'),
+    'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  var cross = svgEl('line', { y1: m.t, y2: m.t + ih, stroke: css('--text-muted'), 'stroke-width': 1,
+    'stroke-dasharray': '3 3', opacity: 0 });
+  var dot = svgEl('circle', { r: 4.5, fill: css('--series-1'), stroke: css('--surface-1'),
+    'stroke-width': 2, opacity: 0 });
+  svg.appendChild(cross); svg.appendChild(dot);
+  var hit = svgEl('rect', { x: m.l, y: m.t, width: iw, height: ih, fill: 'transparent' });
+  svg.appendChild(hit);
+  hit.addEventListener('mousemove', function (ev) {
+    var r = svg.getBoundingClientRect();
+    var px = (ev.clientX - r.left) * (W / r.width);
+    var i = Math.max(0, Math.min(d.length - 1, Math.round((px - m.l) / iw * (d.length - 1))));
+    var p = d[i];
+    cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('opacity', 1);
+    dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(p.vol)); dot.setAttribute('opacity', 1);
+    showTip(tip, plot, x(i) * (r.width / W), y(p.vol) * (r.height / H),
+      '<b>' + p.bar_label + '</b>' + row('Ann. vol', fmtPct(p.vol)));
+  });
+  hit.addEventListener('mouseleave', function () { hideTip(tip); cross.setAttribute('opacity', 0); dot.setAttribute('opacity', 0); });
+  plot.appendChild(svg);
+}
+
+/* ------------------------------------------------------------ depth ladder */
+function drawDepth() {
+  var plot = $('tob-plot'), tip = $('tob-tip');
+  var old = plot.querySelector('svg'); if (old) old.remove();
+  var d = state.depth;
+  var W = plot.clientWidth || 480, H = 260;
+  var m = { t: 22, r: 12, b: 22, l: 12 };
+  var svg = svgEl('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'img',
+    'aria-label': 'Order book depth' });
+  if (!d.length) { plot.appendChild(svg); return; }
+  // Fixed columns so a long bar can never run under a label:
+  // [size][bid bars][level + prices][ask bars][size]
+  var narrow = W < 460;
+  var numCol = 46;                       // size labels
+  var gap = narrow ? 34 : 122;           // centre column
+  var half = Math.max(24, (W - m.l - m.r - gap - 2 * numCol) / 2);
+  var cxL = m.l + numCol + half, cxR = cxL + gap;
+  var maxSize = 1;
+  d.forEach(function (r) { maxSize = Math.max(maxSize, r.bsize, r.asize); });
+  var rowH = (H - m.t - m.b) / d.length, bh = Math.min(20, rowH - 6);
+  var head = [['Bid size', m.l, 'start'], [narrow ? 'Lvl' : 'Level / bid–ask', (cxL + cxR) / 2, 'middle'],
+              ['Ask size', W - m.r, 'end']];
+  head.forEach(function (h) {
+    var t = svgEl('text', { x: h[1], y: 12, 'text-anchor': h[2], fill: css('--text-muted'), 'font-size': 11 });
+    t.textContent = h[0]; svg.appendChild(t);
+  });
+  d.forEach(function (r, i) {
+    var yTop = m.t + rowH * i + (rowH - bh) / 2;
+    var wb = Math.max(2, half * r.bsize / maxSize), wa = Math.max(2, half * r.asize / maxSize);
+    svg.appendChild(svgEl('rect', { x: cxL - wb, y: yTop, width: wb, height: bh, rx: 4,
+      fill: css('--div-up'), opacity: r.level === 1 ? 1 : 0.55 }));
+    svg.appendChild(svgEl('rect', { x: cxR, y: yTop, width: wa, height: bh, rx: 4,
+      fill: css('--div-down'), opacity: r.level === 1 ? 1 : 0.55 }));
+    var mk = function (x, anchor, txt, fill) {
+      var t = svgEl('text', { x: x, y: yTop + bh / 2 + 4, 'text-anchor': anchor, fill: fill,
+        'font-size': 11, 'font-family': 'ui-monospace, Menlo, Consolas, monospace' });
+      t.textContent = txt; return t;
+    };
+    svg.appendChild(mk(m.l + numCol - 6, 'end', fmtInt(r.bsize), css('--text-secondary')));
+    svg.appendChild(mk(W - m.r - numCol + 6, 'start', fmtInt(r.asize), css('--text-secondary')));
+    svg.appendChild(mk((cxL + cxR) / 2, 'middle',
+      narrow ? ('L' + r.level) : ('L' + r.level + '  ' + fmtP(r.bid) + ' / ' + fmtP(r.ask)),
+      r.level === 1 ? css('--text-primary') : css('--text-muted')));
+    var hit = svgEl('rect', { x: 0, y: m.t + rowH * i, width: W, height: rowH, fill: 'transparent' });
+    hit.addEventListener('mousemove', function (ev) {
+      var rr = svg.getBoundingClientRect();
+      showTip(tip, plot, (ev.clientX - rr.left), (yTop) * (rr.height / H),
+        '<b>Level ' + r.level + '</b>' + row('Bid', fmtP(r.bid) + ' × ' + fmtInt(r.bsize)) +
+        row('Ask', fmtP(r.ask) + ' × ' + fmtInt(r.asize)) +
+        row('Spread', fmtP(r.ask - r.bid, 4)));
+    });
+    hit.addEventListener('mouseleave', function () { hideTip(tip); });
+    svg.appendChild(hit);
+  });
+  plot.appendChild(svg);
+}
+
+/* ---------------------------------------------------------------- tables */
+function table(cols, rows) {
+  var h = '<table><thead><tr>' + cols.map(function (c) { return '<th>' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>';
+  h += rows.map(function (r) {
+    return '<tr>' + cols.map(function (c) { return '<td>' + esc(c.get(r)) + '</td>'; }).join('') + '</tr>';
+  }).join('');
+  return h + '</tbody></table>';
+}
+function renderTables() {
+  $('ohlc-table').innerHTML = table([
+    { label: 'Bar', get: function (r) { return r.bar_label; } },
+    { label: 'Open', get: function (r) { return fmtP(r.open); } },
+    { label: 'High', get: function (r) { return fmtP(r.high); } },
+    { label: 'Low', get: function (r) { return fmtP(r.low); } },
+    { label: 'Close', get: function (r) { return fmtP(r.close); } },
+    { label: 'Volume', get: function (r) { return fmtInt(r.volume); } }
+  ], state.bars);
+  $('rv-table').innerHTML = table([
+    { label: 'Bar', get: function (r) { return r.bar_label; } },
+    { label: 'Annualised vol', get: function (r) { return fmtPct(r.vol); } }
+  ], state.roll);
+  $('tob-table').innerHTML = table([
+    { label: 'Level', get: function (r) { return r.level; } },
+    { label: 'Bid', get: function (r) { return fmtP(r.bid); } },
+    { label: 'Bid size', get: function (r) { return fmtInt(r.bsize); } },
+    { label: 'Ask', get: function (r) { return fmtP(r.ask); } },
+    { label: 'Ask size', get: function (r) { return fmtInt(r.asize); } },
+    { label: 'Spread', get: function (r) { return fmtP(r.ask - r.bid, 4); } }
+  ], state.depth);
+}
+
+/* ------------------------------------------------------------- rendering */
+function redraw() { drawOHLC(); drawVolume(); drawRolling(); drawDepth(); }
+
+function paintMeta() {
+  var e = state.engine;
+  if (e) {
+    var isKdb = e.engine === 'kdb+';
+    $('engine-badge').className = 'badge ' + (isKdb ? 'engine-kdb' : 'engine-pandas');
+    $('engine-text').innerHTML = 'engine: <strong>' + esc(e.label) + '</strong>';
+    $('foot-engine').innerHTML = 'Analytics engine: <strong>' + esc(e.label) + '</strong> — ' +
+      esc(e.detail) + (e.reason ? ' (' + esc(e.reason) + ')' : '') +
+      '. Set KDB_HOST / KDB_PORT to point this demo at a licensed kdb+ process; every query is then ' +
+      'routed through q/analytics.q inside kdb+ and this line changes to say so.';
+  }
+  var d = state.dataset;
+  if (d) {
+    $('t-rate').innerHTML = fmtInt(d.ingest_ticks_per_sec) + ' <span class="u">ticks/sec</span>';
+    $('t-rate-note').textContent = 'measured wall-clock rate of building the queryable table from ' +
+      fmtInt(d.n_ticks) + ' generated ticks on this container (' + d.ingest_ms + ' ms, ' +
+      d.ingest_target + '). Not a kdb+ benchmark.';
+    $('t-ticks').textContent = fmtInt(d.n_ticks);
+    $('t-ticks-note').textContent = d.symbols.join(', ') + ' · ' +
+      (d.first_tick || '').slice(11, 19) + '–' + (d.last_tick || '').slice(11, 19) + ' session · ' +
+      'generated in ' + fmtInt(d.generate_ms) + ' ms';
+  }
+}
+
+function setStatus(msg) { $('status').textContent = msg; }
+
+var busy = false;
+function loadAll() {
+  var s = state.symbol, iv = state.interval;
+  var q = '?symbol=' + encodeURIComponent(s) + '&interval=' + iv;
+  return Promise.all([
+    fetch('/api/ohlcv' + q).then(function (r) { return r.json(); }),
+    fetch('/api/volatility' + q + '&window=20').then(function (r) { return r.json(); }),
+    fetch('/api/spread?symbol=' + encodeURIComponent(s)).then(function (r) { return r.json(); }),
+    fetch('/api/topofbook?symbol=' + encodeURIComponent(s)).then(function (r) { return r.json(); })
+  ]).then(function (res) {
+    var oh = res[0], vo = res[1], sp = res[2], tb = res[3];
+    state.bars = oh.bars || [];
+    state.vwap = oh.vwap;
+    state.roll = vo.rolling || [];
+    state.rvol = vo.realized_vol;
+    state.rollWindow = vo.window;
+    state.spread = sp.avg_spread;
+    state.depth = tb.depth || [];
+    state.top = tb.top;
+
+    $('ohlc-title').textContent = state.symbol + ' — ' + iv + '-minute OHLC bars';
+    $('ohlc-sub').textContent = state.bars.length + ' bars · candle body = open→close, wick = low→high · ' +
+      'dashed line is the session VWAP (size wavg price), same axis as price';
+    $('rv-title').textContent = state.symbol + ' — rolling volatility';
+    $('rv-sub').textContent = vo.rolling_note;
+    $('tob-title').textContent = state.symbol + ' — top of book & depth';
+    $('tob-sub').textContent = state.top
+      ? ('L1 ' + fmtP(state.top.bid) + ' / ' + fmtP(state.top.ask) +
+         ' · spread ' + fmtP(state.top.ask - state.top.bid, 4) + ' · simulated snapshot')
+      : 'no depth snapshot';
+    $('t-vol').innerHTML = fmtPct(state.rvol, 3);
+    $('t-spread').innerHTML = '$' + fmtP(state.spread, 4);
+    renderTables();
+    redraw();
+    setStatus('Showing ' + state.symbol + ' · ' + iv + '-minute bars · served by ' +
+      (oh.engine_label || 'unknown engine') + '.');
+  });
+}
+
+function generate() {
+  if (busy) return;
+  busy = true;
+  var btn = $('gen'); btn.disabled = true;
+  var n = parseInt($('ticks').value, 10);
+  setStatus('Generating ' + fmtInt(n) + ' ticks and measuring ingestion…');
+  fetch('/api/generate', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ n: n, seed: Math.floor(Math.random() * 100000) })
+  }).then(function (r) { return r.json(); })
+    .then(function (d) {
+      state.dataset = d.dataset;
+      paintMeta();
+      return loadAll();
+    })
+    .catch(function (e) { setStatus('Generation failed: ' + e); })
+    .then(function () { busy = false; btn.disabled = false; });
+}
+
+function event(name) {
+  fetch('/api/usage/event', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name, visitor_id: localStorage.getItem('visitor_id') }) }).catch(function () {});
+}
+
+/* ------------------------------------------------------------------ wiring */
+$('sym').addEventListener('change', function () {
+  state.symbol = this.value; event('symbol_change'); loadAll();
+});
+$('interval').addEventListener('change', function () {
+  state.interval = parseInt(this.value, 10); event('interval_change'); loadAll();
+});
+$('gen').addEventListener('click', generate);
+
+Array.prototype.forEach.call(document.querySelectorAll('.toggle button'), function (b) {
+  b.addEventListener('click', function () {
+    var target = b.dataset.target, view = b.dataset.view;
+    Array.prototype.forEach.call(document.querySelectorAll('.toggle button[data-target="' + target + '"]'),
+      function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    var isTable = view === 'table';
+    $(target + '-table').classList.toggle('hidden', !isTable);
+    $(target + '-plot').classList.toggle('hidden', isTable);
+    if (target === 'ohlc') $('vol-plot').classList.toggle('hidden', isTable);
+    if (!isTable) redraw();
+  });
+});
+
+(function theme() {
+  var btn = $('theme-toggle');
+  var saved = localStorage.getItem('theme');
+  if (saved) document.documentElement.setAttribute('data-theme', saved);
+  function sync() {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark' ||
+      (!document.documentElement.getAttribute('data-theme') &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches);
+    btn.textContent = dark ? 'Light' : 'Dark';
+  }
+  sync();
+  btn.addEventListener('click', function () {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark' ||
+      (!document.documentElement.getAttribute('data-theme') &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var next = dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('theme', next);
+    sync(); redraw();
+  });
+})();
+
+var rt;
+window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(redraw, 120); });
+
+/* real visitor count; hide the badge if it fails, never show a placeholder */
+(function () {
+  var k = 'visitor_id';
+  var id = localStorage.getItem(k);
+  if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)); localStorage.setItem(k, id); }
+  fetch('/api/usage/visit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ visitor_id: id })
+  }).then(function (r) { return r.json(); })
+    .then(function (d) {
+      $('usage-count').textContent = d.unique_visitors;
+      $('usage-word').textContent = d.unique_visitors === 1 ? 'visitor' : 'visitors';
+    })
+    .catch(function () { var el = $('usage-badge'); if (el) el.hidden = true; });
+})();
+
+/* boot */
+fetch('/api/engine').then(function (r) { return r.json(); }).then(function (e) {
+  state.engine = e;
+  state.dataset = e.dataset;
+  paintMeta();
+  return loadAll();
+}).catch(function (err) { setStatus('Could not reach the backend: ' + err); });
+</script>
+</body>
+</html>

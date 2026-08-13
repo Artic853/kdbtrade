@@ -4,3 +4,7 @@ __pycache__/
 cpp/bridge/build/
 data/ticks.csv
 db/
+usage.db
+usage.db-wal
+usage.db-shm
+.pytest_cache/

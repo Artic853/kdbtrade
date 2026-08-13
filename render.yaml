@@ -1,0 +1,27 @@
+# Render blueprint for the KDBTrade web demo (free tier).
+# One-click: https://render.com/deploy?repo=https://github.com/Artic853/kdbtrade
+#
+# The free instance has a shared fraction of a vCPU and 512 MB of RAM, and its
+# disk is ephemeral -- the SQLite visitor counter therefore restarts at zero on
+# every redeploy. That is stated on the page rather than hidden.
+services:
+  - type: web
+    name: kdbtrade-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: false
+    envVars:
+      # Where the SQLite counter lives (ephemeral on the free plan).
+      - key: USAGE_DB
+        value: /data/usage.db
+      # Ticks generated at boot so the first page view has data.
+      - key: STARTUP_TICKS
+        value: "50000"
+      # Point these at a licensed kdb+ process to switch the engine over.
+      # Left unset, the app uses the pandas implementation and says so.
+      - key: KDB_HOST
+        sync: false
+      - key: KDB_PORT
+        sync: false

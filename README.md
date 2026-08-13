@@ -5,6 +5,35 @@ analytics written in q, date-partitioned persistence, and a Python (PyKX) bridge
 An optional pybind11 module replays ticks through my
 [C++ matching engine](../matching-engine) order book.
 
+## Live demo
+
+A browser dashboard over the same analytics: OHLC candles with the session VWAP,
+rolling volatility, quoted spread and top-of-book, over simulated ticks you
+generate from the page.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Artic853/kdbtrade)
+
+![KDBTrade dashboard](docs/demo.png)
+
+**kdb+ is not running in that demo, and the page says so.** kdb+ needs a
+per-user licence and a registered download, so it cannot be installed on a free
+host. The backend therefore probes `$KDB_HOST:$KDB_PORT` at startup: if a q
+process answers, every query is executed inside kdb+ by `q/analytics.q`;
+otherwise it uses `webapp/analytics_pandas.py`, a pandas/numpy
+re-implementation of the same functions, and the header badge reads
+`engine: pandas fallback (no kdb+ licence on this host)`. If you have a licence,
+point the demo at your own q process and the badge switches to
+`engine: kdb+ @ host:port` — see [DEPLOY.md](DEPLOY.md).
+
+```bash
+pip install -r requirements-web.txt
+python -m uvicorn webapp.server:app --port 8000   # http://localhost:8000
+```
+
+The ticks are Brownian-motion simulation from `data/generator.py`, labelled as
+such in the UI — not a live feed. The ingest rate shown on the page is measured
+on whatever hardware the demo is running on and is not a kdb+ benchmark.
+
 ```
 Python (PyKX / pandas / matplotlib)
         │ IPC :5000

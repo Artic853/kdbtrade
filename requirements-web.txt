@@ -1,0 +1,7 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pandas>=2.0.0
+numpy>=1.24.0
+# optional: install pykx too if you have a kdb+ licence and want the demo to
+# route queries through a real kdb+ process (see DEPLOY.md).
+# pykx>=2.5.0
