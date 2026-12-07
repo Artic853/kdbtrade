@@ -3,7 +3,7 @@
 Tick-data platform on kdb+/q: schema + simulated ingestion, market-microstructure
 analytics written in q, date-partitioned persistence, and a Python (PyKX) bridge.
 An optional pybind11 module replays ticks through my
-[C++ matching engine](../matching-engine) order book.
+[C++ matching engine](https://github.com/Artic853/-matching-engine) order book.
 
 ```
 Python (PyKX / pandas / matplotlib)
@@ -44,7 +44,9 @@ python -c "from python.bridge import KDBBridge; print(KDBBridge().get_vwap(['AAP
 jupyter notebook python/notebook.ipynb
 ```
 
-Realistic Brownian-motion ticks (exponential arrivals, ~1000/sec) can be
+For a standalone demo, run `python data/generator.py 10003` with Python 3.10+ and inspect `data/ticks.csv`. This replaces the generated CSV. The default seed gives stable symbol streams across processes. A four-way merge keeps one pending tick per stream and handles counts that aren't multiples of four. Run `python -m unittest discover -s tests` without a database or third-party packages.
+
+Simulated Brownian-motion ticks (exponential arrivals, ~1000/sec) can be
 generated offline and loaded instead:
 
 ```bash
@@ -79,7 +81,7 @@ cmake -S . -B build -Dpybind11_DIR=$(python -m pybind11 --cmakedir)
 cmake --build build --config Release
 ```
 
-Expects the matching-engine repo checked out as a sibling directory.
+Clone `https://github.com/Artic853/-matching-engine.git` next to `kdbtrade` or pass `-DMATCHING_ENGINE_DIR=/path/to/checkout` at configure time.
 
 ## Status / honest notes
 
